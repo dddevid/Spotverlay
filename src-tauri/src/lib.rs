@@ -6,46 +6,108 @@ use tauri::{
 use tauri::async_runtime::JoinHandle;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
+use tokio::sync::broadcast;
+
+mod http_server;
 mod now_playing;
 mod settings;
+
+use http_server::{
+    HttpServerManager, HttpServerStatus, HttpSharedState, NowPlayingPayload, OverlayEvent,
+};
 use settings::Settings;
+
 const POLL_INTERVAL_MS: u64 = 1500;
-const AUTO_HIDE_MS: u64 = 4000;
+pub(crate) const AUTO_HIDE_MS: u64 = 4000;
+
 pub struct AppState {
-    pub settings: Mutex<Settings>,
+    pub settings: Arc<Mutex<Settings>>,
     pub last_key: Mutex<String>,
     pub last_playing: Mutex<Option<bool>>,
     pub last_artwork: Mutex<Option<String>>,
+    pub last_payload: Arc<Mutex<Option<NowPlayingPayload>>>,
+    pub card_visible: Arc<Mutex<bool>>,
     pub hide_task: Mutex<Option<JoinHandle<()>>>,
+    pub event_tx: broadcast::Sender<OverlayEvent>,
+    pub http_server: tokio::sync::Mutex<HttpServerManager>,
 }
+
 impl AppState {
     fn new() -> Arc<Self> {
+        let (event_tx, _) = broadcast::channel(64);
         Arc::new(Self {
-            settings: Mutex::new(Settings::default()),
+            settings: Arc::new(Mutex::new(Settings::default())),
             last_key: Mutex::new(String::new()),
             last_playing: Mutex::new(None),
             last_artwork: Mutex::new(None),
+            last_payload: Arc::new(Mutex::new(None)),
+            card_visible: Arc::new(Mutex::new(false)),
             hide_task: Mutex::new(None),
+            event_tx,
+            http_server: tokio::sync::Mutex::new(HttpServerManager::new()),
+        })
+    }
+
+    fn http_shared(&self) -> Arc<HttpSharedState> {
+        Arc::new(HttpSharedState {
+            settings: Arc::clone(&self.settings),
+            last_payload: Arc::clone(&self.last_payload),
+            card_visible: Arc::clone(&self.card_visible),
+            event_tx: self.event_tx.clone(),
         })
     }
 }
+
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
+
 #[tauri::command]
-fn save_settings(
-    new_settings: Settings,
+async fn get_http_server_status(state: tauri::State<'_, Arc<AppState>>) -> Result<HttpServerStatus, String> {
+    let port = state.settings.lock().unwrap().http_server_port;
+    let mgr = state.http_server.lock().await;
+    Ok(mgr.status(port))
+}
+
+#[tauri::command]
+async fn save_settings(
+    mut new_settings: Settings,
     state: tauri::State<'_, Arc<AppState>>,
     app: AppHandle,
-) {
-    {
+) -> Result<HttpServerStatus, String> {
+    new_settings.normalize();
+
+    let (desktop_just_enabled, was_idle) = {
         let mut s = state.settings.lock().unwrap();
+        let prev_desktop = s.desktop_overlay;
+        let prev_idle = !s.desktop_overlay && !s.http_server_enabled;
         *s = new_settings.clone();
         let _ = s.save(&app);
+        (!prev_desktop && new_settings.desktop_overlay, prev_idle)
+    };
+
+    if was_idle && (new_settings.desktop_overlay || new_settings.http_server_enabled) {
+        *state.last_key.lock().unwrap() = String::new();
+        *state.last_playing.lock().unwrap() = None;
     }
-    apply_overlay_settings(&app, &new_settings, &state);
+
+    apply_overlay_settings(&app, &new_settings, &state, desktop_just_enabled);
+
+    let shared = state.http_shared();
+    let status = {
+        let mut mgr = state.http_server.lock().await;
+        mgr.reconcile(
+            new_settings.http_server_enabled,
+            new_settings.http_server_port,
+            shared,
+        )
+        .await
+    };
+
+    Ok(status)
 }
+
 #[tauri::command]
 fn complete_first_run(
     state: tauri::State<'_, Arc<AppState>>,
@@ -60,21 +122,56 @@ fn complete_first_run(
         let _ = w.close();
     }
 }
-fn apply_overlay_settings(app: &AppHandle, settings: &Settings, state: &Arc<AppState>) {
+
+fn apply_overlay_settings(
+    app: &AppHandle,
+    settings: &Settings,
+    state: &Arc<AppState>,
+    desktop_just_enabled: bool,
+) {
+    let _ = state
+        .event_tx
+        .send(OverlayEvent::SettingsUpdated(settings.clone()));
+
+    let current_payload = state.last_payload.lock().unwrap().clone();
+
+    if settings.always_on_top {
+        let mut h = state.hide_task.lock().unwrap();
+        if let Some(handle) = h.take() {
+            handle.abort();
+        }
+        if current_payload.is_some() {
+            *state.card_visible.lock().unwrap() = true;
+            let _ = state.event_tx.send(OverlayEvent::ShowCard);
+        }
+    } else if *state.card_visible.lock().unwrap() {
+        schedule_hide(app.clone(), Arc::clone(state));
+    }
+
     if let Some(win) = app.get_webview_window("overlay") {
-        position_overlay(&win, settings);
-        let _ = win.set_always_on_top(true);
-        let _ = win.emit("settings-updated", settings.clone());
-        if !settings.always_on_top {
-            schedule_hide(app.clone(), Arc::clone(state));
-        } else {
-            let mut h = state.hide_task.lock().unwrap();
-            if let Some(handle) = h.take() {
-                handle.abort();
+        if settings.desktop_overlay {
+            position_overlay(&win, settings);
+            let _ = win.set_always_on_top(true);
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.show();
+            let _ = win.emit("settings-updated", settings.clone());
+
+            if desktop_just_enabled || settings.always_on_top {
+                if let Some(payload) = current_payload {
+                    let _ = win.emit("now-playing", payload);
+                    let _ = win.emit("show-card", ());
+                    if !settings.always_on_top {
+                        schedule_hide(app.clone(), Arc::clone(state));
+                    }
+                }
             }
+        } else {
+            let _ = win.emit("hide-card", ());
+            let _ = win.hide();
         }
     }
 }
+
 fn position_overlay(win: &tauri::WebviewWindow, settings: &Settings) {
     const W: f64 = 356.0;
     const H: f64 = 112.0;
@@ -94,6 +191,7 @@ fn position_overlay(win: &tauri::WebviewWindow, settings: &Settings) {
     let _ = win.set_position(tauri::LogicalPosition::new(lx, ly));
     let _ = win.set_size(tauri::LogicalSize::new(W, H));
 }
+
 fn schedule_hide(app: AppHandle, state: Arc<AppState>) {
     {
         let mut h = state.hide_task.lock().unwrap();
@@ -104,15 +202,23 @@ fn schedule_hide(app: AppHandle, state: Arc<AppState>) {
     let state_clone = Arc::clone(&state);
     let handle = tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(AUTO_HIDE_MS)).await;
-        let always_on_top = state_clone.settings.lock().unwrap().always_on_top;
+        let (always_on_top, desktop_overlay) = {
+            let s = state_clone.settings.lock().unwrap();
+            (s.always_on_top, s.desktop_overlay)
+        };
         if !always_on_top {
-            if let Some(win) = app.get_webview_window("overlay") {
-                let _ = win.emit("hide-card", ());
+            *state_clone.card_visible.lock().unwrap() = false;
+            let _ = state_clone.event_tx.send(OverlayEvent::HideCard);
+            if desktop_overlay {
+                if let Some(win) = app.get_webview_window("overlay") {
+                    let _ = win.emit("hide-card", ());
+                }
             }
         }
     });
     *state.hide_task.lock().unwrap() = Some(handle);
 }
+
 async fn fetch_artwork(artist: &str, title: &str) -> Option<String> {
     let query = format!("{} {}", artist, title);
     let encoded = urlencoding::encode(&query);
@@ -130,6 +236,7 @@ async fn fetch_artwork(artist: &str, title: &str) -> Option<String> {
     let artwork = results[0]["artworkUrl100"].as_str()?;
     Some(artwork.replace("100x100bb", "600x600bb"))
 }
+
 pub fn run() {
     let state = AppState::new();
     tauri::Builder::default()
@@ -137,12 +244,12 @@ pub fn run() {
         .manage(Arc::clone(&state))
         .setup(move |app| {
             let app_handle = app.handle().clone();
-            let first_run = {
+            let loaded_settings = {
                 let mut s = state.settings.lock().unwrap();
                 *s = Settings::load(&app_handle);
-                s.first_run
+                s.clone()
             };
-            if first_run {
+            if loaded_settings.first_run {
                 let _ = WebviewWindowBuilder::new(
                     &app_handle,
                     "welcome",
@@ -156,13 +263,27 @@ pub fn run() {
                 .build();
             }
             if let Some(overlay) = app_handle.get_webview_window("overlay") {
-                let settings = state.settings.lock().unwrap().clone();
-                position_overlay(&overlay, &settings);
+                position_overlay(&overlay, &loaded_settings);
                 let _ = overlay.set_always_on_top(true);
                 #[cfg(not(target_os = "linux"))]
                 let _ = overlay.set_visible_on_all_workspaces(true);
                 let _ = overlay.set_ignore_cursor_events(true);
+                if loaded_settings.desktop_overlay {
+                    let _ = overlay.show();
+                } else {
+                    let _ = overlay.hide();
+                }
             }
+            if loaded_settings.http_server_enabled {
+                let http_state = Arc::clone(&state);
+                let port = loaded_settings.http_server_port;
+                tauri::async_runtime::spawn(async move {
+                    let shared = http_state.http_shared();
+                    let mut mgr = http_state.http_server.lock().await;
+                    let _ = mgr.reconcile(true, port, shared).await;
+                });
+            }
+
             let settings_item = MenuItemBuilder::with_id("settings", "Settings").build(app)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "Quit Spotverlay").build(app)?;
@@ -193,6 +314,7 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+
             let poll_app = app_handle.clone();
             let poll_state = Arc::clone(&state);
             tauri::async_runtime::spawn(async move {
@@ -206,11 +328,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
+            get_http_server_status,
             complete_first_run,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Spotverlay");
 }
+
 fn open_settings_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.set_focus();
@@ -222,12 +346,21 @@ fn open_settings_window(app: &AppHandle) {
         WebviewUrl::App("settings.html".into()),
     )
     .title("Spotverlay – Settings")
-    .inner_size(460.0, 500.0)
+    .inner_size(460.0, 640.0)
     .resizable(false)
     .maximizable(false)
     .build();
 }
+
 async fn poll_now_playing(app: &AppHandle, state: &Arc<AppState>) {
+    let (desktop_overlay, http_server_enabled, always_on_top) = {
+        let s = state.settings.lock().unwrap();
+        (s.desktop_overlay, s.http_server_enabled, s.always_on_top)
+    };
+    if !desktop_overlay && !http_server_enabled {
+        return;
+    }
+
     let info = match now_playing::get_now_playing().await {
         Some(i) => i,
         None => return,
@@ -248,6 +381,7 @@ async fn poll_now_playing(app: &AppHandle, state: &Arc<AppState>) {
     let changed = key_changed || is_playing_changed;
     *state.last_playing.lock().unwrap() = Some(info.playing);
     *state.last_key.lock().unwrap() = key;
+
     let artwork_url = if changed && info.title.is_some() {
         let url = fetch_artwork(
             info.artist.as_deref().unwrap_or(""),
@@ -259,21 +393,41 @@ async fn poll_now_playing(app: &AppHandle, state: &Arc<AppState>) {
     } else {
         state.last_artwork.lock().unwrap().clone()
     };
-    let always_on_top = state.settings.lock().unwrap().always_on_top;
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let payload = serde_json::json!({
-            "title": info.title,
-            "artist": info.artist,
-            "album": info.album,
-            "playing": info.playing,
-            "thumbnailUrl": artwork_url,
-        });
-        let _ = overlay.emit("now-playing", payload);
-        if changed || always_on_top {
-            let _ = overlay.emit("show-card", ());
-            if !always_on_top {
-                schedule_hide(app.clone(), Arc::clone(state));
+
+    let payload = NowPlayingPayload {
+        title: info.title,
+        artist: info.artist,
+        album: info.album,
+        playing: info.playing,
+        thumbnail_url: artwork_url,
+    };
+    *state.last_payload.lock().unwrap() = Some(payload.clone());
+
+    if changed {
+        let _ = state.event_tx.send(OverlayEvent::NowPlaying(payload.clone()));
+    }
+
+    if desktop_overlay {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("now-playing", &payload);
+            if changed || always_on_top {
+                let _ = overlay.emit("show-card", ());
             }
+        }
+    }
+
+    if changed || always_on_top {
+        let was_visible = {
+            let mut v = state.card_visible.lock().unwrap();
+            let prev = *v;
+            *v = true;
+            prev
+        };
+        if changed || !was_visible {
+            let _ = state.event_tx.send(OverlayEvent::ShowCard);
+        }
+        if !always_on_top {
+            schedule_hide(app.clone(), Arc::clone(state));
         }
     }
 }

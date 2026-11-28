@@ -51,10 +51,10 @@ body {
   transition: opacity 280ms cubic-bezier(.2,.8,.2,1), transform 280ms cubic-bezier(.2,.8,.2,1);
 }
 
-body.pos-top-right .card, body.pos-bottom-right .card { left: 0; }
-body.pos-top-left .card, body.pos-bottom-left .card { right: 0; }
-body.pos-top-right .card, body.pos-top-left .card { bottom: 0; }
-body.pos-bottom-right .card, body.pos-bottom-left .card { top: 0; }
+body.pos-top-right .card, body.pos-bottom-right .card { right: 16px; }
+body.pos-top-left .card, body.pos-bottom-left .card { left: 16px; }
+body.pos-top-right .card, body.pos-top-left .card { top: 16px; }
+body.pos-bottom-right .card, body.pos-bottom-left .card { bottom: 16px; }
 
 body.anim-fade .card {
   opacity: 0;

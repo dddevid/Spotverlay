@@ -49,7 +49,7 @@ When a track changes, the overlay slides/fades in, stays for a few seconds, and 
 
 ## settings
 
-There's a tray icon. Right-click it (or left-click) to open settings where you can change the position (corners), animation style (fade/slide), and toggle if you want it permanently visible instead of auto-hiding. Settings are saved locally as a simple JSON file.
+There's a tray icon. Right-click it (or left-click) to open settings where you can toggle the desktop overlay on/off, enable the built-in local HTTP server (for OBS Browser Source and other streaming apps, default `http://127.0.0.1:8765`), change the position (corners), animation style (fade/slide), and toggle if you want it permanently visible instead of auto-hiding. Settings are saved locally as a simple JSON file.
 
 ---
 

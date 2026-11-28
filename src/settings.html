@@ -20,15 +20,73 @@
 
     <div class="section">
       <div class="section-label">Window Behavior</div>
+      <label class="toggle-row" id="toggleDesktopOverlay">
+        <div class="toggle-info">
+          <span class="toggle-title">Desktop Overlay</span>
+          <span class="toggle-desc">Show the floating overlay on top of your screen</span>
+        </div>
+        <div class="toggle-switch" id="switchDesktopOverlay">
+          <div class="toggle-thumb"></div>
+        </div>
+      </label>
+
       <label class="toggle-row" id="toggleAlwaysOnTop">
         <div class="toggle-info">
-          <span class="toggle-title">Always on Top</span>
-          <span class="toggle-desc">Keep the overlay permanently visible on screen</span>
+          <span class="toggle-title">Always Visible</span>
+          <span class="toggle-desc">Keep the overlay permanently visible instead of auto-hiding</span>
         </div>
         <div class="toggle-switch" id="switchAlwaysOnTop">
           <div class="toggle-thumb"></div>
         </div>
       </label>
+    </div>
+
+    <div class="section">
+      <div class="section-label">HTTP Server (OBS / Browser Source)</div>
+      <label class="toggle-row" id="toggleHttpServer">
+        <div class="toggle-info">
+          <span class="toggle-title">Host HTTP Overlay</span>
+          <span class="toggle-desc">Serve the overlay locally for OBS or other streaming apps</span>
+        </div>
+        <div class="toggle-switch" id="switchHttpServer">
+          <div class="toggle-thumb"></div>
+        </div>
+      </label>
+
+      <div class="http-panel" id="httpPanel">
+        <div class="http-row">
+          <label class="field-label" for="httpPortInput">Port</label>
+          <input
+            type="number"
+            id="httpPortInput"
+            class="port-input"
+            min="1024"
+            max="65535"
+            step="1"
+            value="8765"
+          />
+          <div class="status-pill" id="httpStatusPill">
+            <span class="status-dot"></span>
+            <span id="httpStatusText">Stopped</span>
+          </div>
+        </div>
+
+        <div class="url-row">
+          <input
+            type="text"
+            id="httpUrlDisplay"
+            class="url-input"
+            value="http://127.0.0.1:8765"
+            readonly
+          />
+          <button type="button" class="btn-copy" id="btnCopyUrl">Copy</button>
+        </div>
+
+        <div class="http-error" id="httpError"></div>
+        <div class="http-hint">
+          Add as a Browser Source in OBS (356 &times; 112 or full canvas).
+        </div>
+      </div>
     </div>
 
     <div class="section">
