@@ -152,8 +152,8 @@ fn apply_overlay_settings(
         if settings.desktop_overlay {
             position_overlay(&win, settings);
             let _ = win.set_always_on_top(true);
-            let _ = win.set_ignore_cursor_events(true);
             let _ = win.show();
+            enable_click_through(win.clone());
             let _ = win.emit("settings-updated", settings.clone());
 
             if desktop_just_enabled || settings.always_on_top {
@@ -169,6 +169,25 @@ fn apply_overlay_settings(
             let _ = win.emit("hide-card", ());
             let _ = win.hide();
         }
+    }
+}
+
+fn enable_click_through(win: tauri::WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    {
+        // tao 0.35.x panics if CursorIgnoreEvents(true) runs before the GTK window
+        // is realized (e.g. while hidden or right at startup). Defer slightly so
+        // the event loop processes show() first.
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if win.is_visible().unwrap_or(false) {
+                let _ = win.set_ignore_cursor_events(true);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = win.set_ignore_cursor_events(true);
     }
 }
 
@@ -267,9 +286,9 @@ pub fn run() {
                 let _ = overlay.set_always_on_top(true);
                 #[cfg(not(target_os = "linux"))]
                 let _ = overlay.set_visible_on_all_workspaces(true);
-                let _ = overlay.set_ignore_cursor_events(true);
                 if loaded_settings.desktop_overlay {
                     let _ = overlay.show();
+                    enable_click_through(overlay.clone());
                 } else {
                     let _ = overlay.hide();
                 }
