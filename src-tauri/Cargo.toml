@@ -1,6 +1,6 @@
 [package]
 name = "spotverlay"
-version = "2.1.0"
+version = "2.1.1"
 description = "Always-on-top music overlay for Windows, macOS and Linux"
 authors = ["Spotverlay"]
 edition = "2021"
