@@ -80,13 +80,21 @@ async function initTauri() {
   const { listen } = window.__TAURI__.event;
   const { invoke } = window.__TAURI__.core;
 
-  listen('now-playing', (event) => handleNowPlaying(event.payload));
-  listen('show-card', () => showCard());
-  listen('hide-card', () => hideCard());
-  listen('settings-updated', (event) => applySettings(event.payload));
+  await Promise.all([
+    listen('now-playing', (event) => handleNowPlaying(event.payload)),
+    listen('show-card', () => showCard()),
+    listen('hide-card', () => hideCard()),
+    listen('settings-updated', (event) => applySettings(event.payload)),
+  ]);
 
-  const settings = await invoke('get_settings');
-  applySettings(settings);
+  const initial = await invoke('get_overlay_state');
+  applySettings(initial.settings);
+  if (initial.payload) {
+    handleNowPlaying(initial.payload);
+    if (initial.cardVisible || initial.settings.alwaysOnTop) {
+      showCard();
+    }
+  }
 }
 
 function initBrowser() {
