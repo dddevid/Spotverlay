@@ -4,6 +4,7 @@ pub struct NowPlayingInfo {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub playing: bool,
+    pub art_url: Option<String>,
 }
 #[cfg(target_os = "windows")]
 mod windows;

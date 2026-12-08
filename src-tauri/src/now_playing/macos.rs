@@ -55,6 +55,7 @@ pub async fn get_now_playing() -> Option<NowPlayingInfo> {
         artist,
         album,
         playing: is_playing,
+        art_url: None,
     })
 }
 fn non_empty(s: &str) -> Option<String> {

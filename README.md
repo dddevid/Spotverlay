@@ -1,6 +1,9 @@
 # spotverlay
 
-A simple, always-on-top overlay that shows what's playing on Spotify, [Spotifast](https://github.com/crmne/spotifast), [SpotLight](https://github.com/dddevid/SpotLight), Apple Music, or [Musly](https://github.com/dddevid/Musly) when the track changes. Built so you don't have to alt-tab out of a game or whatever you're doing just to see the song name.
+> [!IMPORTANT]
+> **LTS & Archived:** `v2.2.0` is the final Long-Term Support (LTS) release of Spotverlay. This repository is now archived and no longer actively maintained.
+
+A simple, always-on-top overlay that shows what's playing on Spotify, [Spotifast](https://github.com/crmne/spotifast), [SpotLight](https://github.com/dddevid/SpotLight), Apple Music, [Musly](https://github.com/dddevid/Musly), or any MPRIS2-compatible player on Linux when the track changes. Built so you don't have to alt-tab out of a game or whatever you're doing just to see the song name.
 
 Originally written in Electron, I rewrote this in Tauri + Rust. It now idles at around ~10MB of RAM instead of ~80MB, and the binary is much smaller. It supports Windows, macOS, and Linux.
 
@@ -23,7 +26,7 @@ Originally written in Electron, I rewrote this in Tauri + Rust. It now idles at 
 </table>
 
 > [!NOTE]
-> **Linux Users:** The Linux version (D-Bus MPRIS2) has been implemented but has not been heavily tested yet. If you run into any issues (e.g. track not updating or overlay not showing), please [open an issue](https://github.com/dddevid/Spotverlay/issues), it helps a lot!
+> **Linux Users:** Linux (D-Bus MPRIS2) supports Spotify, dedicated players, and browsers, with `mpris:artUrl` fallback and XWayland/Wayland compatibility fixes included in `v2.2.0` LTS.
 
 ## how it works under the hood
 

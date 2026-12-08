@@ -1,5 +1,6 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use serde::Serialize;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder,
 };
@@ -58,9 +59,26 @@ impl AppState {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayStateSnapshot {
+    pub settings: Settings,
+    pub payload: Option<NowPlayingPayload>,
+    pub card_visible: bool,
+}
+
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, Arc<AppState>>) -> Settings {
     state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_overlay_state(state: tauri::State<'_, Arc<AppState>>) -> OverlayStateSnapshot {
+    OverlayStateSnapshot {
+        settings: state.settings.lock().unwrap().clone(),
+        payload: state.last_payload.lock().unwrap().clone(),
+        card_visible: *state.card_visible.lock().unwrap(),
+    }
 }
 
 #[tauri::command]
@@ -238,6 +256,16 @@ fn schedule_hide(app: AppHandle, state: Arc<AppState>) {
     *state.hide_task.lock().unwrap() = Some(handle);
 }
 
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
 async fn fetch_artwork(artist: &str, title: &str) -> Option<String> {
     let query = format!("{} {}", artist, title);
     let encoded = urlencoding::encode(&query);
@@ -245,8 +273,7 @@ async fn fetch_artwork(artist: &str, title: &str) -> Option<String> {
         "https://itunes.apple.com/search?term={}&entity=song&limit=1",
         encoded
     );
-    let client = reqwest::Client::new();
-    let resp = client.get(&url).send().await.ok()?;
+    let resp = http_client().get(&url).send().await.ok()?;
     let json: serde_json::Value = resp.json().await.ok()?;
     let results = json["results"].as_array()?;
     if results.is_empty() {
@@ -346,6 +373,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
+            get_overlay_state,
             save_settings,
             get_http_server_status,
             complete_first_run,
@@ -382,7 +410,32 @@ async fn poll_now_playing(app: &AppHandle, state: &Arc<AppState>) {
 
     let info = match now_playing::get_now_playing().await {
         Some(i) => i,
-        None => return,
+        None => {
+            let had_payload = state.last_payload.lock().unwrap().take().is_some();
+            if had_payload {
+                *state.last_key.lock().unwrap() = String::new();
+                *state.last_playing.lock().unwrap() = None;
+                *state.last_artwork.lock().unwrap() = None;
+                let was_visible = {
+                    let mut v = state.card_visible.lock().unwrap();
+                    let prev = *v;
+                    *v = false;
+                    prev
+                };
+                if let Some(handle) = state.hide_task.lock().unwrap().take() {
+                    handle.abort();
+                }
+                if was_visible {
+                    let _ = state.event_tx.send(OverlayEvent::HideCard);
+                    if desktop_overlay {
+                        if let Some(overlay) = app.get_webview_window("overlay") {
+                            let _ = overlay.emit("hide-card", ());
+                        }
+                    }
+                }
+            }
+            return;
+        }
     };
     let key = format!(
         "{}|{}",
@@ -402,11 +455,15 @@ async fn poll_now_playing(app: &AppHandle, state: &Arc<AppState>) {
     *state.last_key.lock().unwrap() = key;
 
     let artwork_url = if changed && info.title.is_some() {
-        let url = fetch_artwork(
+        let url = match fetch_artwork(
             info.artist.as_deref().unwrap_or(""),
             info.title.as_deref().unwrap_or(""),
         )
-        .await;
+        .await
+        {
+            Some(found) => Some(found),
+            None => info.art_url.clone(),
+        };
         *state.last_artwork.lock().unwrap() = url.clone();
         url
     } else {

@@ -54,5 +54,6 @@ fn get_now_playing_sync() -> Option<NowPlayingInfo> {
         artist,
         album,
         playing: is_playing,
+        art_url: None,
     })
 }
